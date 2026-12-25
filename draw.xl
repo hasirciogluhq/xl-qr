@@ -1,0 +1,78 @@
+// A code as text for a terminal and as a picture.
+from "std" import String, fmtAppend
+from "qr" import QrCode
+
+const QUIET: i32 = 4            // light modules around a code, which scanners need
+
+/// Two rows of modules in one line of text. Light modules are drawn, so this is right on a dark terminal.
+export fn toText(code: *QrCode) -> String {
+    local out = String()
+    local y = -QUIET
+    while y < code.size + QUIET {
+        appendRow(&out, code, y)
+        out.push(b'\n')
+        y += 2
+    }
+    return out
+}
+
+/// `toText` in black and white, whatever the colors of the terminal are.
+export fn toAnsi(code: *QrCode) -> String {
+    local out = String()
+    local y = -QUIET
+    while y < code.size + QUIET {
+        out.append("\x1b[38;2;255;255;255;48;2;0;0;0m")
+        appendRow(&out, code, y)
+        out.append("\x1b[0m\n")
+        y += 2
+    }
+    return out
+}
+
+fn appendRow(out: *String, code: *QrCode, y: i32) {
+    for x in -QUIET..code.size + QUIET {
+        local upper = code.at(x, y)
+        // The size is odd, so the last line has only an upper half.
+        local lower = y + 1 >= code.size + QUIET || code.at(x, y + 1)
+        out.append(upper ? (lower ? " " : "▄") : (lower ? "▀" : "█"))
+    }
+}
+
+/// An SVG picture, black on white. It has no size of its own, only proportions.
+export fn toSvg(code: *QrCode) -> String {
+    return toSvg(code, "#000", "#fff")
+}
+
+/// With colors as CSS writes them; a light color of "none" leaves the background open.
+export fn toSvg(code: *QrCode, dark: str, light: str) -> String {
+    local side = code.size + 2 * QUIET
+    local out = String()
+    fmtAppend(&out, "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" shape-rendering=\"crispEdges\">", side, side)
+    out.append("<path fill=\"")
+    appendEscaped(&out, light)
+    fmtAppend(&out, "\" d=\"M0 0h{}v{}H0z\"/><path fill=\"", side, side)
+    appendEscaped(&out, dark)
+    out.append("\" d=\"")
+    for y in 0..code.size {
+        local x = 0
+        while x < code.size {
+            local start = x
+            while code.at(x, y) { x++ }
+            if x > start { fmtAppend(&out, "M{} {}h{}v1h-{}z", start + QUIET, y + QUIET, x - start, x - start) }
+            x++
+        }
+    }
+    out.append("\"/></svg>\n")
+    return out
+}
+
+fn appendEscaped(out: *String, text: str) {
+    for i in 0..text.len {
+        switch text[i] {
+            case b'"' { out.append("&quot;") }
+            case b'<' { out.append("&lt;") }
+            case b'&' { out.append("&amp;") }
+            default { out.push(text[i]) }
+        }
+    }
+}

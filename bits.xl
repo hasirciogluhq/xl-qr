@@ -1,0 +1,169 @@
+// The text as bits, and the error correction behind it.
+from "std" import String, Vec
+from "capacity" import Level, blocks, checkBytes, dataBytes, rawBits
+
+/// How the characters are packed. One mode is used for the whole text.
+export enum Mode: u8 {
+    Numeric = 1         // 3 digits in 10 bits
+    Alphanumeric = 2    // 2 of ALPHABET in 11 bits
+    Bytes = 4
+}
+
+const ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+
+/// The place of `c` in ALPHABET, or -1.
+fn rank(c: u8) -> i32 {
+    for i in 0..ALPHABET.len { if ALPHABET[i] == c { return i as i32 } }
+    return -1
+}
+
+export fn modeOf(text: str) -> Mode {
+    local mode = Mode.Numeric
+    for i in 0..text.len {
+        if rank(text[i]) < 0 { return Mode.Bytes }
+        if text[i] < b'0' || text[i] > b'9' { mode = Mode.Alphanumeric }
+    }
+    return mode
+}
+
+/// Bits of the field that holds the length.
+fn countBits(mode: Mode, version: i32) -> i32 {
+    local size = version < 10 ? 0 : (version < 27 ? 1 : 2)
+    switch mode {
+        case Mode.Numeric { return 10 + 2 * size }
+        case Mode.Alphanumeric { return 9 + 2 * size }
+        default { return size == 0 ? 8 : 16 }
+    }
+}
+
+/// Bits that `length` characters take in a code of this version.
+export fn neededBits(mode: Mode, length: usize, version: i32) -> i64 {
+    local n = length as i64
+    local body: i64 = 8 * n
+    if mode == Mode.Numeric { body = n / 3 * 10 + (n % 3 == 0 ? 0 : n % 3 * 3 + 1) }
+    if mode == Mode.Alphanumeric { body = n / 2 * 11 + n % 2 * 6 }
+    return 4 + countBits(mode, version) as i64 + body
+}
+
+class BitWriter {
+    bytes: Vec<u8>
+    used: i32           // bits
+
+    fn init(self) {
+        self.bytes = Vec<u8>()
+        self.used = 0
+    }
+
+    fn put(self, value: u32, count: i32) {
+        for i in 0..count {
+            if self.used % 8 == 0 { self.bytes.push(0) }
+            local bit = ((value >> ((count - 1 - i) as u32)) & 1) as u8
+            *self.bytes.last() |= bit << ((7 - self.used % 8) as u8)
+            self.used++
+        }
+    }
+}
+
+/// The data bytes of the code, filled up to its size.
+export fn dataOf(text: str, mode: Mode, version: i32, level: Level) -> Vec<u8> {
+    local out = BitWriter()
+    out.put(mode as u32, 4)
+    out.put(text.len as u32, countBits(mode, version))
+    switch mode {
+        case Mode.Numeric {
+            local i: usize = 0
+            while i < text.len {
+                local value: u32 = 0
+                local digits = 0
+                while digits < 3 && i < text.len {
+                    value = value * 10 + (text[i] - b'0') as u32
+                    digits++
+                    i++
+                }
+                out.put(value, digits * 3 + 1)
+            }
+        }
+        case Mode.Alphanumeric {
+            for i in 0..text.len / 2 { out.put((rank(text[2 * i]) * 45 + rank(text[2 * i + 1])) as u32, 11) }
+            if text.len % 2 == 1 { out.put(rank(text[text.len - 1]) as u32, 6) }
+        }
+        default { for i in 0..text.len { out.put(text[i] as u32, 8) } }
+    }
+    // Up to four zeros end the text; then the last byte is filled, and two bytes take turns to the end.
+    local room = dataBytes(version, level) * 8 - out.used
+    out.put(0, room < 4 ? room : 4)
+    while out.used % 8 != 0 { out.put(0, 1) }
+    local fill: u32 = 0xEC
+    while out.used < dataBytes(version, level) * 8 {
+        out.put(fill, 8)
+        fill ^= 0xEC ^ 0x11
+    }
+    local bytes = Vec<u8>()
+    for b in out.bytes { bytes.push(*b) }
+    return bytes
+}
+
+/// Product in the field of 256 elements with x^8 + x^4 + x^3 + x^2 + 1.
+fn multiply(a: u8, b: u8) -> u8 {
+    local z: u32 = 0
+    for i in 0..8 {
+        z = (z << 1) ^ ((z >> 7) * 0x11D)
+        z ^= ((b as u32 >> ((7 - i) as u32)) & 1) * (a as u32)
+    }
+    return z as u8
+}
+
+/// The generator polynomial of Reed-Solomon codes with `degree` check bytes, without its leading 1.
+fn generator(degree: i32) -> Vec<u8> {
+    local out = Vec<u8>()
+    for i in 0..degree { out.push(i == degree - 1 ? 1 : 0) }
+    local root: u8 = 1
+    for i in 0..degree {
+        for j in 0..degree {
+            local at = out.get(j as usize)
+            *at = multiply(*at, root)
+            if j + 1 < degree { *at ^= *out.get(j as usize + 1) }
+        }
+        root = multiply(root, 2)
+    }
+    return out
+}
+
+fn remainder(data: []u8, divisor: *Vec<u8>) -> Vec<u8> {
+    local out = Vec<u8>()
+    for i in 0..divisor.length() { out.push(0) }
+    for i in 0..data.len {
+        local factor = data[i] ^ out.remove(0)
+        out.push(0)
+        for d, j in *divisor { *out.get(j) ^= multiply(*d, factor) }
+    }
+    return out
+}
+
+/// Splits the data into blocks, adds the check bytes of each and takes one byte of every block in turn.
+export fn withChecks(data: *Vec<u8>, version: i32, level: Level) -> Vec<u8> {
+    local count = blocks(version, level)
+    local checks = checkBytes(version, level)
+    local total = rawBits(version) / 8
+    local short = count - total % count             // so many blocks have one data byte less than the others
+    local size = total / count - checks             // of a short block, without checks
+    local divisor = generator(checks)
+
+    local starts = Vec<i32>()
+    local check = Vec<u8>()                         // the check bytes of all blocks, one block behind the other
+    local at = 0
+    for i in 0..count {
+        starts.push(at)
+        local end = at + size + (i < short ? 0 : 1)
+        for b in remainder(data.asSlice()[at as usize..end as usize], &divisor) { check.push(*b) }
+        at = end
+    }
+    local out = Vec<u8>()
+    for k in 0..size + 1 {
+        for i in 0..count { if k < size || i >= short { out.push(*data.get((*starts.get(i as usize) + k) as usize)) } }
+    }
+    for k in 0..checks {
+        for i in 0..count { out.push(*check.get((i * checks + k) as usize)) }
+    }
+    return out
+}
