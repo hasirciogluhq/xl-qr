@@ -1,6 +1,6 @@
 // The examples of README.md; test/demo.out holds what this prints.
 from "std" import print, println, String
-from "../index" import encodeQr, Level, toSvg, toText
+from "../src/index" import encodeQr, Level, toSvg, toText
 
 @entry fn main() -> i32 {
     local code = encodeQr("https://github.com/hasirciogluhq/xlang").unwrap()

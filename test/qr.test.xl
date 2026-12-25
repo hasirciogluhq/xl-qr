@@ -1,8 +1,8 @@
 // Unit tests: the size of a code, its modules and the drawings.
 from "std" import String, Xoshiro256, Suite, T, suiteInit, test, suiteRun, expectEq, expectTrue, expectFalse
 from "std/checksum/crc" import crc32
-from "../index" import Level, QrCode, encodeQr, toAnsi, toSvg, toText
-from "../qr" import build
+from "../src/index" import Level, QrCode, encodeQr, toAnsi, toSvg, toText
+from "../src/qr" import build
 
 fn encode(text: str, level: Level) -> QrCode { return encodeQr(text, level).unwrap() }
 
