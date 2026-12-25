@@ -1,0 +1,5 @@
+[package]
+name = "xl-qr"
+description = "QR codes for the terminal and as SVG"
+
+[dependencies]

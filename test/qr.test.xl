@@ -1,0 +1,90 @@
+// Unit tests: the size of a code, its modules and the drawings.
+from "std" import String, Xoshiro256, Suite, T, suiteInit, test, suiteRun, expectEq, expectTrue, expectFalse
+from "std/checksum/crc" import crc32
+from "../index" import Level, QrCode, encodeQr, toAnsi, toSvg, toText
+from "../qr" import build
+
+fn encode(text: str, level: Level) -> QrCode { return encodeQr(text, level).unwrap() }
+
+fn repeated(c: u8, count: usize) -> String { return String(count, c) }
+
+/// The version `count` times the character `c` needs, or -1.
+fn versionOf(c: u8, count: usize, level: Level) -> i64 {
+    local code = encodeQr(repeated(c, count).asStr(), level)
+    return code.isOk() ? code.unwrap().version as i64 : -1
+}
+
+/// The capacities of the standard, table 7.
+fn capacities(t: *T) {
+    expectEq(t, versionOf(b'7', 41, Level.Low), 1)
+    expectEq(t, versionOf(b'7', 42, Level.Low), 2)
+    expectEq(t, versionOf(b'A', 25, Level.Low), 1)
+    expectEq(t, versionOf(b'A', 26, Level.Low), 2)
+    expectEq(t, versionOf(b'a', 17, Level.Low), 1)
+    expectEq(t, versionOf(b'a', 18, Level.Low), 2)
+    expectEq(t, versionOf(b'a', 7, Level.High), 1)
+    expectEq(t, versionOf(b'a', 8, Level.High), 2)
+    expectEq(t, versionOf(b'7', 7089, Level.Low), 40)
+    expectEq(t, versionOf(b'7', 7090, Level.Low), -1)
+    expectEq(t, versionOf(b'A', 4296, Level.Low), 40)
+    expectEq(t, versionOf(b'a', 2953, Level.Low), 40)
+    expectEq(t, versionOf(b'a', 2954, Level.Low), -1)
+    expectEq(t, versionOf(b'a', 1273, Level.High), 40)
+    expectEq(t, encode("", Level.Medium).version as i64, 1)
+}
+
+/// A free place is used for a higher level.
+fn levels(t: *T) {
+    expectTrue(t, encode("HI", Level.Low).level == Level.High)
+    expectTrue(t, encode(repeated(b'a', 17).asStr(), Level.Low).level == Level.Low)
+    expectTrue(t, encode(repeated(b'a', 14).asStr(), Level.Low).level == Level.Medium)
+}
+
+fn finders(t: *T) {
+    local code = encode("https://example.com", Level.Medium)
+    expectEq(t, code.size as i64, code.version as i64 * 4 + 17)
+    for corner in [(0, 0), (code.size - 7, 0), (0, code.size - 7)] {
+        expectTrue(t, code.at(corner.0, corner.1) && code.at(corner.0 + 3, corner.1 + 3) && !code.at(corner.0 + 1, corner.1 + 1))
+    }
+    expectFalse(t, code.at(-1, 0))
+    expectFalse(t, code.at(0, code.size))
+}
+
+/// Codes of every version and level. When this sum was written, such codes were the same as those of two other programs: the encoder
+/// of python-qrcode, module by module, and the reader ZXing, which read every text back.
+fn everyVersion(t: *T) {
+    local random = Xoshiro256(1)
+    local all = String()
+    for version in 1..=40 {
+        for level in [Level.Low, Level.Medium, Level.Quartile, Level.High] {
+            local text = String()
+            for i in 0..5 { text.push(b'0' + random.below(10) as u8) }
+            if version % 3 == 0 { text.push(b'A') }
+            if version % 3 == 1 { text.push(b'a') }
+            local code = build(text.asStr(), version, *level, version % 8)
+            for y in 0..code.size { for x in 0..code.size { all.push(code.at(x, y) ? 1 : 0) } }
+        }
+    }
+    expectEq(t, crc32(all.asStr().ptr, all.length()) as i64, 1464336118)
+}
+
+fn drawings(t: *T) {
+    local code = encode("HI", Level.High)
+    local text = toText(&code)
+    expectEq(t, text.lines().length() as i64, 15)
+    for line in text.lines() { expectEq(t, line.charCount(), 29) }
+    expectEq(t, toAnsi(&code).lines().length() as i64, 15)
+    local svg = toSvg(&code, "\"<&", "none")
+    expectTrue(t, svg.contains("viewBox=\"0 0 29 29\"") && svg.contains("fill=\"&quot;&lt;&amp;\"") && svg.contains("d=\"M4 4h7v1h-7z"))
+}
+
+@entry fn main() -> i32 {
+    local s = Suite { }
+    suiteInit(&s)
+    test(&s, "capacities", capacities)
+    test(&s, "levels", levels)
+    test(&s, "finders", finders)
+    test(&s, "every version", everyVersion)
+    test(&s, "drawings", drawings)
+    return suiteRun(&s)
+}

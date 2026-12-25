@@ -1,0 +1,242 @@
+// QR codes, model 2 (ISO/IEC 18004), versions 1 to 40.
+from "std" import Result, String, Vec, format
+from "bits" import Mode, dataOf, modeOf, neededBits, withChecks
+from "capacity" import Level, dataBytes
+
+/// A finished code: a square of dark and light modules.
+export class QrCode {
+    size: i32               // modules on each side, 21 to 177
+    version: i32
+    level: Level            // at least what was asked for
+    mask: i32
+    dark: Vec<bool>
+    fixed: Vec<bool>        // the modules of the patterns, which a mask leaves alone
+
+    fn init(self, version: i32, level: Level) {
+        self.version = version
+        self.level = level
+        self.mask = 0
+        self.size = version * 4 + 17
+        self.dark = Vec<bool>()
+        self.fixed = Vec<bool>()
+        for i in 0..self.size * self.size {
+            self.dark.push(false)
+            self.fixed.push(false)
+        }
+    }
+
+    /// Whether the module in column `x` and row `y` is dark. Everything outside the code is light.
+    fn at(self, x: i32, y: i32) -> bool {
+        return x >= 0 && y >= 0 && x < self.size && y < self.size && *self.dark.get((y * self.size + x) as usize)
+    }
+
+    fn fix(self, x: i32, y: i32, dark: bool) {
+        self.dark.set((y * self.size + x) as usize, dark)
+        self.fixed.set((y * self.size + x) as usize, true)
+    }
+
+    fn drawPatterns(self) {
+        for i in 0..self.size {
+            self.fix(6, i, i % 2 == 0)
+            self.fix(i, 6, i % 2 == 0)
+        }
+        self.drawFinder(3, 3)
+        self.drawFinder(self.size - 4, 3)
+        self.drawFinder(3, self.size - 4)
+        local marks = self.version == 1 ? 0 : self.version / 7 + 2
+        for i in 0..marks {
+            for j in 0..marks {
+                // Not on the three finders.
+                if (i == 0 && j == 0) || (i == 0 && j == marks - 1) || (i == marks - 1 && j == 0) { continue }
+                self.drawMark(self.markAt(i, marks), self.markAt(j, marks))
+            }
+        }
+        self.drawFormat(0)          // keeps its place free
+        self.drawVersion()
+    }
+
+    /// A finder with the light border around it.
+    fn drawFinder(self, cx: i32, cy: i32) {
+        for dy in -4..=4 {
+            for dx in -4..=4 {
+                local x = cx + dx
+                local y = cy + dy
+                local ring = distance(dx, dy)
+                if x >= 0 && x < self.size && y >= 0 && y < self.size { self.fix(x, y, ring != 2 && ring != 4) }
+            }
+        }
+    }
+
+    fn drawMark(self, cx: i32, cy: i32) {
+        for dy in -2..=2 { for dx in -2..=2 { self.fix(cx + dx, cy + dy, distance(dx, dy) != 1) } }
+    }
+
+    /// The column of alignment mark `i` of `marks`: 6, and then evenly up to the far edge.
+    fn markAt(self, i: i32, marks: i32) -> i32 {
+        if i == 0 { return 6 }
+        local step = (self.version * 8 + marks * 3 + 5) / (marks * 4 - 4) * 2
+        return self.size - 7 - (marks - 1 - i) * step
+    }
+
+    /// Level and mask, twice, with a BCH code.
+    fn drawFormat(self, mask: i32) {
+        local bits: u32 = 0
+        switch self.level {
+            case Level.Low { bits = 1 }
+            case Level.Medium { bits = 0 }
+            case Level.Quartile { bits = 3 }
+            default { bits = 2 }
+        }
+        local data = bits << 3 | mask as u32
+        local rest = data
+        for i in 0..10 { rest = (rest << 1) ^ ((rest >> 9) * 0x537) }
+        local all = (data << 10 | rest) ^ 0x5412
+        for i in 0..15 {
+            local on = ((all >> (i as u32)) & 1) != 0
+            // Around the finder at the top left, past the timing patterns.
+            if i < 6 { self.fix(8, i, on) } else if i < 8 { self.fix(8, i + 1, on) } else { self.fix(i == 8 ? 7 : 14 - i, 8, on) }
+            // Shared by the other two.
+            if i < 8 { self.fix(self.size - 1 - i, 8, on) } else { self.fix(8, self.size - 15 + i, on) }
+        }
+        self.fix(8, self.size - 8, true)
+    }
+
+    fn drawVersion(self) {
+        if self.version < 7 { return }
+        local rest = self.version as u32
+        for i in 0..12 { rest = (rest << 1) ^ ((rest >> 11) * 0x1F25) }
+        local all = self.version as u32 << 12 | rest
+        for i in 0..18 {
+            local on = ((all >> (i as u32)) & 1) != 0
+            self.fix(self.size - 11 + i % 3, i / 3, on)
+            self.fix(i / 3, self.size - 11 + i % 3, on)
+        }
+    }
+
+    /// Fills the free modules in columns of two, up and down from the right.
+    fn drawData(self, bytes: *Vec<u8>) {
+        local bit: usize = 0
+        local right = self.size - 1
+        while right >= 1 {
+            if right == 6 { right = 5 }
+            local up = ((right + 1) & 2) == 0
+            for step in 0..self.size {
+                local y = up ? self.size - 1 - step : step
+                for x in [right, right - 1] {
+                    local i = (y * self.size + *x) as usize
+                    if *self.fixed.get(i) || bit >= bytes.length() * 8 { continue }
+                    self.dark.set(i, ((*bytes.get(bit / 8) >> ((7 - bit % 8) as u8)) & 1) != 0)
+                    bit++
+                }
+            }
+            right -= 2
+        }
+    }
+
+    /// Turns modules around in one of eight patterns; a second time undoes it.
+    fn applyMask(self, mask: i32) {
+        for y in 0..self.size {
+            for x in 0..self.size {
+                local i = (y * self.size + x) as usize
+                if !*self.fixed.get(i) && isMasked(mask, x, y) { self.dark.set(i, !*self.dark.get(i)) }
+            }
+        }
+    }
+
+    /// How hard the code is to read, by the rules of the standard; the mask with the lowest number is used.
+    fn penalty(self) -> i32 {
+        local out = 0
+        local dark = 0
+        for y in 0..self.size {
+            local row: u32 = 0
+            local column: u32 = 0
+            local rowRun = 0
+            local columnRun = 0
+            for x in 0..self.size {
+                local here = self.at(x, y)
+                if here { dark++ }
+                // Five or more in a line that are alike.
+                rowRun = x > 0 && here == self.at(x - 1, y) ? rowRun + 1 : 1
+                columnRun = x > 0 && self.at(y, x) == self.at(y, x - 1) ? columnRun + 1 : 1
+                for run in [rowRun, columnRun] { if *run == 5 { out += 3 } else if *run > 5 { out++ } }
+                // What looks like a finder.
+                row = (row << 1 | (here ? 1 : 0)) & 0x7FF
+                column = (column << 1 | (self.at(y, x) ? 1 : 0)) & 0x7FF
+                for line in [row, column] { if x >= 10 && (*line == 0x5D0 || *line == 0x05D) { out += 40 } }
+                // Squares of four that are alike.
+                if x > 0 && y > 0 && here == self.at(x - 1, y) && here == self.at(x, y - 1) && here == self.at(x - 1, y - 1) { out += 3 }
+            }
+        }
+        // Far from half dark and half light.
+        local total = self.size * self.size
+        local off = dark * 20 - total * 10
+        return out + (off < 0 ? -off : off) / total * 10
+    }
+}
+
+fn distance(dx: i32, dy: i32) -> i32 {
+    local x = dx < 0 ? -dx : dx
+    local y = dy < 0 ? -dy : dy
+    return x > y ? x : y
+}
+
+fn isMasked(mask: i32, x: i32, y: i32) -> bool {
+    switch mask {
+        case 0 { return (x + y) % 2 == 0 }
+        case 1 { return y % 2 == 0 }
+        case 2 { return x % 3 == 0 }
+        case 3 { return (x + y) % 3 == 0 }
+        case 4 { return (x / 3 + y / 2) % 2 == 0 }
+        case 5 { return x * y % 2 + x * y % 3 == 0 }
+        case 6 { return (x * y % 2 + x * y % 3) % 2 == 0 }
+        default { return ((x + y) % 2 + x * y % 3) % 2 == 0 }
+    }
+}
+
+/// Makes the smallest code that holds `text`, any bytes, and can lose 15 % of its area.
+export fn encodeQr(text: str) -> Result<QrCode, String> {
+    return encodeQr(text, Level.Medium)
+}
+
+/// The level is raised when a higher one fits into a code of the same size. The error says that the text is too long: a code holds up
+/// to 2953 bytes, 4296 capital letters or 7089 digits at `Level.Low`.
+export fn encodeQr(text: str, level: Level) -> Result<QrCode, String> {
+    local mode = modeOf(text)
+    local version = 1
+    while version <= 40 && !fits(text, mode, version, level) { version++ }
+    if version > 40 { return Result.Err(format("{} bytes are too many for a QR code", text.len)) }
+    local best = level
+    for higher in [Level.Medium, Level.Quartile, Level.High] {
+        if *higher as u8 > best as u8 && fits(text, mode, version, *higher) { best = *higher }
+    }
+    return Result.Ok(build(text, version, best, -1))
+}
+
+fn fits(text: str, mode: Mode, version: i32, level: Level) -> bool {
+    return neededBits(mode, text.len, version) <= dataBytes(version, level) as i64 * 8
+}
+
+/// A code of exactly this kind; `mask` is 0 to 7, or -1 for the best one. The text has to fit.
+export fn build(text: str, version: i32, level: Level, mask: i32) -> QrCode {
+    local code = QrCode(version, level)
+    code.drawPatterns()
+    local data = dataOf(text, modeOf(text), version, level)
+    code.drawData(&withChecks(&data, version, level))
+    code.mask = mask
+    if mask < 0 {
+        local least = -1
+        for m in 0..8 {
+            code.applyMask(m)
+            code.drawFormat(m)
+            local penalty = code.penalty()
+            if least < 0 || penalty < least {
+                least = penalty
+                code.mask = m
+            }
+            code.applyMask(m)
+        }
+    }
+    code.applyMask(code.mask)
+    code.drawFormat(code.mask)
+    return code
+}

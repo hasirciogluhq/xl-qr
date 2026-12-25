@@ -1,0 +1,14 @@
+// The examples of README.md; test/demo.out holds what this prints.
+from "std" import print, println, String
+from "../index" import encodeQr, Level, toSvg, toText
+
+@entry fn main() -> i32 {
+    local code = encodeQr("https://github.com/hasirciogluhq/xlang").unwrap()
+    print(&toText(&code))
+    println("version {}, {} modules", code.version, code.size)
+
+    local small = encodeQr("HI", Level.High).unwrap()
+    print(&toSvg(&small, "#0a3d62", "none"))
+    println("{}", &encodeQr(String(3000, b'x').asStr()).unwrapErr())
+    return 0
+}
