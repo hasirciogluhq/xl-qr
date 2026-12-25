@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/hasirciogluhq/xl-qr/compare/v0.1.0...v0.1.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* keep the sources in src/ ([#3](https://github.com/hasirciogluhq/xl-qr/issues/3)) ([f2e325d](https://github.com/hasirciogluhq/xl-qr/commit/f2e325de28fe4a16ef905a80e76355178f330ddc))
+
 ## 0.1.0 (2026-12-25)
 
 
